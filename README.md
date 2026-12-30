@@ -52,7 +52,7 @@ git clone https://github.com/Creatorsitee/cmnty-tunnel.git /opt/cmnty-tunnel
 ```
 Perintah update di kemudian hari (tanpa `cd`):
 ```bash
-git -C /opt/cmnty-tunnel pull && npm --prefix /opt/cmnty-tunnel install && npm --prefix /opt/cmnty-tunnel run build && sudo systemctl restart cmntytunnel
+git -C /opt/cmnty-tunnel pull && npm --prefix /opt/cmnty-tunnel install --legacy-peer-deps && npm --prefix /opt/cmnty-tunnel run build && sudo systemctl restart cmntytunnel
 ```
 
 ### Cara B — Upload File ZIP via `scp` / SFTP
@@ -86,7 +86,7 @@ node -v
 npm -v
 
 # 3. Pasang dependensi & build frontend + bundel CLI client-only
-npm --prefix /opt/cmnty-tunnel install
+npm --prefix /opt/cmnty-tunnel install --legacy-peer-deps
 npm --prefix /opt/cmnty-tunnel run build
 ```
 
