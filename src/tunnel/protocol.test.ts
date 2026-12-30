@@ -9,7 +9,6 @@ import {
   resolveTunnelTarget,
   sanitizeDomain,
   sanitizeHeadersForProxy,
-  sanitizeSubdomain,
 } from './protocol.ts';
 import { createCsrDer, createSelfSignedCert } from './asn1.ts';
 
@@ -22,14 +21,11 @@ test('generateSlug creates 3-word Cloudflare-style slug and avoids collisions', 
   assert.notEqual(next, slug);
 });
 
-test('sanitizeSubdomain and sanitizeDomain validate DNS rules', () => {
-  assert.equal(sanitizeSubdomain('My-App-01'), 'my-app-01');
-  assert.equal(sanitizeSubdomain('-invalid'), null);
-  assert.equal(sanitizeSubdomain('a'), null);
-  assert.equal(sanitizeSubdomain('bad_sub'), null);
-
+test('sanitizeDomain validates domain rules', () => {
   assert.equal(sanitizeDomain('https://Tunnel.DomainKamu.com/foo'), 'tunnel.domainkamu.com');
   assert.equal(sanitizeDomain('*.domainkamu.com:8443'), 'domainkamu.com');
+  assert.equal(sanitizeDomain('a.domainkamu.com'), 'a.domainkamu.com');
+  assert.equal(sanitizeDomain('-bad.domainkamu.com'), null);
   assert.equal(sanitizeDomain('localhost'), null);
 });
 
@@ -130,13 +126,11 @@ test('encodeMessage and decodeMessage roundtrip protocol messages', () => {
   const raw = encodeMessage({
     type: 'tunnel:register',
     domain: 'domainkamu.com',
-    subdomain: 'demo-app',
   });
   const decoded = decodeMessage(raw);
   assert.deepEqual(decoded, {
     type: 'tunnel:register',
     domain: 'domainkamu.com',
-    subdomain: 'demo-app',
   });
   assert.equal(decodeMessage('not-json'), null);
 });
@@ -154,3 +148,141 @@ test('createSelfSignedCert and createCsrDer produce valid X.509 certificate and 
   assert.equal(csrDer[0], 0x30); // ASN.1 SEQUENCE
   assert.ok(csrDer.length > 100);
 });
+
+test('parseCliArgs and resolveServiceTargets support multi-service URLs, daemon flags, and reject custom slugs', async () => {
+  const { parseCliArgs, resolveServiceTargets } = await import('./cliArgs.ts');
+
+  const bare = parseCliArgs(['node', 'cmnty']);
+  assert.equal(bare.help, true);
+
+  const multiFlag = parseCliArgs([
+    'node',
+    'cmnty',
+    'tunnel',
+    '--url',
+    'http://127.0.0.1:3200',
+    '--url',
+    '8080,http://localhost:5173',
+    '--name',
+    'stack',
+  ]);
+  assert.equal(multiFlag.command, 'tunnel');
+  assert.equal(multiFlag.daemon, true);
+  assert.equal(multiFlag.name, 'stack');
+  assert.equal(multiFlag.hasCustomSlugAttempt, false);
+  assert.deepEqual(multiFlag.urls, ['http://127.0.0.1:3200', '8080', 'http://localhost:5173']);
+
+  const reactivate = parseCliArgs(['node', 'cmnty', 'start', 'stack']);
+  assert.equal(reactivate.command, 'start');
+  assert.equal(reactivate.daemon, false);
+  assert.deepEqual(reactivate.positionals, ['stack']);
+
+  const resolved = resolveServiceTargets(multiFlag.urls);
+  assert.deepEqual(resolved, [
+    { localOrigin: 'http://127.0.0.1:3200' },
+    { localOrigin: 'http://127.0.0.1:8080' },
+    { localOrigin: 'http://localhost:5173' },
+  ]);
+
+  const withLogsLines = parseCliArgs(['node', 'cmnty', 'logs', 'stack', '-n', '100']);
+  assert.equal(withLogsLines.command, 'logs');
+  assert.deepEqual(withLogsLines.positionals, ['stack']);
+  assert.equal(withLogsLines.lines, 100);
+
+  const withVersion = parseCliArgs(['node', 'cmnty', '--version']);
+  assert.equal(withVersion.version, true);
+
+  const withSubFlag = parseCliArgs([
+    'node',
+    'cmnty',
+    'tunnel',
+    '--url=3200,4000',
+    '--subdomain=svc-one,svc-two',
+  ]);
+  assert.equal(withSubFlag.daemon, true);
+  assert.equal(withSubFlag.hasCustomSlugAttempt, true);
+
+  assert.throws(() => resolveServiceTargets(['my-slug=http://127.0.0.1:3200']));
+});
+
+test('path mode rewrites escaped document navigation, Location headers, and HTML root links', async () => {
+  const {
+    rewriteLocationForPathTunnel,
+    rewriteHtmlForPathTunnel,
+  } = await import('./protocol.ts');
+
+  const activeSlugs = new Set(['opal-pulse-dawn']);
+  const edgeHosts = new Set(['cmnty.web.id']);
+
+  // Document navigation escaping to /auth/login via Referer or __cmnty_slug cookie triggers redirect back to /t/<slug>/auth/login
+  const escapedByReferer = resolveTunnelTarget({
+    hostHeader: 'cmnty.web.id',
+    urlPath: '/auth/login?next=%2F',
+    activeSlugs,
+    edgeHosts,
+    refererHeader: 'https://cmnty.web.id/t/opal-pulse-dawn/',
+    isDocumentNavigation: true,
+  });
+  assert.deepEqual(escapedByReferer, {
+    mode: 'path',
+    slug: 'opal-pulse-dawn',
+    rewritePath: '/auth/login?next=%2F',
+    needsPathPrefixRedirect: true,
+  });
+
+  const escapedByCookie = resolveTunnelTarget({
+    hostHeader: 'cmnty.web.id',
+    urlPath: '/auth/login',
+    activeSlugs,
+    edgeHosts,
+    cookieHeader: '__cmnty_slug=opal-pulse-dawn',
+    isDocumentNavigation: true,
+  });
+  assert.deepEqual(escapedByCookie, {
+    mode: 'path',
+    slug: 'opal-pulse-dawn',
+    rewritePath: '/auth/login',
+    needsPathPrefixRedirect: true,
+  });
+
+  // Visiting bare root "/" without /t/ referer must NOT be hijacked by old cookie
+  const bareHomeVisit = resolveTunnelTarget({
+    hostHeader: 'cmnty.web.id',
+    urlPath: '/',
+    activeSlugs,
+    edgeHosts,
+    cookieHeader: '__cmnty_slug=opal-pulse-dawn',
+    isDocumentNavigation: true,
+  });
+  assert.equal(bareHomeVisit, null);
+
+  assert.equal(
+    rewriteLocationForPathTunnel('/auth/login', 'opal-pulse-dawn', 'cmnty.web.id'),
+    '/t/opal-pulse-dawn/auth/login'
+  );
+  assert.equal(
+    rewriteLocationForPathTunnel('http://127.0.0.1:3200/auth/login?x=1', 'opal-pulse-dawn', 'cmnty.web.id'),
+    '/t/opal-pulse-dawn/auth/login?x=1'
+  );
+  assert.equal(
+    rewriteLocationForPathTunnel('https://cmnty.web.id/auth/login', 'opal-pulse-dawn', 'cmnty.web.id'),
+    '/t/opal-pulse-dawn/auth/login'
+  );
+  assert.equal(
+    rewriteLocationForPathTunnel('https://accounts.google.com/o/oauth2', 'opal-pulse-dawn', 'cmnty.web.id'),
+    'https://accounts.google.com/o/oauth2'
+  );
+
+  const rewrittenHtml = rewriteHtmlForPathTunnel(
+    '<html><head><meta http-equiv="refresh" content="0;url=/auth/login"></head><body><a href="/auth/login">Login</a><form action="/auth/login"></form><script src="/app.js"></script><a href="//cdn.example.com/x">CDN</a></body></html>',
+    'opal-pulse-dawn'
+  );
+  assert.ok(rewrittenHtml.includes('href="/t/opal-pulse-dawn/auth/login"'));
+  assert.ok(rewrittenHtml.includes('action="/t/opal-pulse-dawn/auth/login"'));
+  assert.ok(rewrittenHtml.includes('src="/t/opal-pulse-dawn/app.js"'));
+  assert.ok(rewrittenHtml.includes('content="0;url=/t/opal-pulse-dawn/auth/login"'));
+  assert.ok(rewrittenHtml.includes('href="//cdn.example.com/x"'));
+  assert.ok(rewrittenHtml.includes('data-cmnty-path-shim="1"'));
+});
+
+

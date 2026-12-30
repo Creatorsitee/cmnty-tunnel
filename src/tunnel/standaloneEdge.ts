@@ -62,7 +62,7 @@ export async function startStandaloneEdgeServer(options: StandaloneEdgeOptions =
 
   app.get('/', (_req, res) => {
     res.status(200).json({
-      service: 'Cmnty Tunnel Edge Gateway',
+      service: 'Cmnty Tunnel Server',
       status: 'ready',
       domain: tunnelDomain || null,
       activeTunnels: registry.listTunnels().length,
@@ -138,7 +138,7 @@ export async function startStandaloneEdgeServer(options: StandaloneEdgeOptions =
     });
 
     httpsServer.listen(httpsPort, '0.0.0.0', () => {
-      console.log(`[Cmnty Tunnel HTTPS] Auto-TLS SNI gateway listening on https://0.0.0.0:${httpsPort}`);
+      console.log(`[Cmnty Tunnel HTTPS] Auto-TLS SNI server listening on https://0.0.0.0:${httpsPort}`);
     });
   }
 

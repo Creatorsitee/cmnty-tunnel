@@ -14,7 +14,6 @@ export interface CmntyTunnelClientOptions {
   localUrl: string;
   edgeUrl: string;
   domain?: string;
-  subdomain?: string;
   token?: string;
   rejectUnauthorizedLocal?: boolean;
   reconnect?: boolean;
@@ -41,7 +40,6 @@ export class CmntyTunnelClient extends EventEmitter {
   private readonly localOrigin: string;
   private readonly edgeUrl: string;
   private readonly domain?: string;
-  private readonly subdomain?: string;
   private readonly token?: string;
   private readonly rejectUnauthorizedLocal: boolean;
   private readonly reconnect: boolean;
@@ -59,7 +57,6 @@ export class CmntyTunnelClient extends EventEmitter {
     this.localOrigin = normalizeLocalOrigin(options.localUrl);
     this.edgeUrl = options.edgeUrl;
     this.domain = options.domain;
-    this.subdomain = options.subdomain;
     this.token = options.token;
     this.rejectUnauthorizedLocal = options.rejectUnauthorizedLocal ?? true;
     this.reconnect = options.reconnect ?? true;
@@ -78,7 +75,6 @@ export class CmntyTunnelClient extends EventEmitter {
           encodeMessage({
             type: 'tunnel:register',
             domain: this.domain,
-            subdomain: this.subdomain,
             token: this.token,
             localUrl: this.localOrigin,
           })

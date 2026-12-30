@@ -115,6 +115,18 @@ export function createTunnelEdgeMiddleware(options: EdgeServerOptions) {
       return;
     }
 
+    const accept = typeof req.headers.accept === 'string' ? req.headers.accept : '';
+    const secFetchDest =
+      typeof req.headers['sec-fetch-dest'] === 'string' ? req.headers['sec-fetch-dest'] : '';
+    const secFetchMode =
+      typeof req.headers['sec-fetch-mode'] === 'string' ? req.headers['sec-fetch-mode'] : '';
+    const isGetOrHead = req.method === 'GET' || req.method === 'HEAD';
+    const isDocumentNavigation =
+      isGetOrHead &&
+      (secFetchDest === 'document' ||
+        secFetchMode === 'navigate' ||
+        (accept.includes('text/html') && !secFetchDest));
+
     const resolution = resolveTunnelTarget({
       hostHeader: req.headers.host,
       urlPath,
@@ -123,15 +135,30 @@ export function createTunnelEdgeMiddleware(options: EdgeServerOptions) {
       edgeHosts,
       refererHeader: req.headers.referer,
       cookieHeader: req.headers.cookie,
+      isDocumentNavigation,
     });
 
     if (resolution) {
       if (
         resolution.needsTrailingSlashRedirect &&
-        (req.method === 'GET' || req.method === 'HEAD') &&
+        isGetOrHead &&
         registry.hasTunnel(resolution.slug)
       ) {
-        res.redirect(302, `/t/${resolution.slug}/`);
+        const qIdx = urlPath.indexOf('?');
+        const qs = qIdx >= 0 ? urlPath.slice(qIdx) : '';
+        res.redirect(302, `/t/${resolution.slug}/${qs}`);
+        return;
+      }
+
+      if (
+        resolution.needsPathPrefixRedirect &&
+        isGetOrHead &&
+        registry.hasTunnel(resolution.slug)
+      ) {
+        const targetPath = resolution.rewritePath.startsWith('/')
+          ? resolution.rewritePath
+          : `/${resolution.rewritePath}`;
+        res.redirect(302, `/t/${resolution.slug}${targetPath}`);
         return;
       }
 

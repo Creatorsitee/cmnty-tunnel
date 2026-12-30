@@ -1,14 +1,17 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
 import {
   decodeMessage,
   encodeMessage,
   generateSlug,
+  rewriteHtmlForPathTunnel,
+  rewriteLocationForPathTunnel,
   sanitizeDomain,
   sanitizeHeadersForProxy,
-  sanitizeSubdomain,
   stripPort,
+  type HeaderMap,
   type TunnelMessage,
 } from './protocol.ts';
 import type { AcmeCertificateManager } from './acme.ts';
@@ -25,12 +28,23 @@ export interface ActiveTunnelInfo {
   requestsHandled: number;
 }
 
+const MAX_HTML_REWRITE_BYTES = 4 * 1024 * 1024;
+
 interface PendingHttpStream {
   res: ServerResponse;
   timeout: NodeJS.Timeout;
   headersSent: boolean;
   ended: boolean;
   mode: 'subdomain' | 'path';
+  edgeHostHeader?: string;
+  isHeadMethod?: boolean;
+  pendingStatusCode?: number;
+  pendingStatusMessage?: string;
+  pendingHeaders?: HeaderMap;
+  isHtmlRewriteMode?: boolean;
+  htmlChunks?: Buffer[];
+  htmlBytes?: number;
+  contentEncoding?: string;
 }
 
 interface PendingWsStream {
@@ -138,37 +152,16 @@ export class TunnelRegistry {
           return;
         }
 
-        const requestedSubdomain = msg.subdomain ? sanitizeSubdomain(msg.subdomain) : null;
-        if (msg.subdomain && !requestedSubdomain) {
-          ws.send(
-            encodeMessage({
-              type: 'tunnel:error',
-              code: 'INVALID_SUBDOMAIN',
-              message: 'Subdomain must be 2-63 lowercase alphanumeric characters or hyphens.',
-            })
-          );
-          ws.close(4002, 'Invalid subdomain');
-          return;
-        }
-
-        if (requestedSubdomain && this.tunnelsBySlug.has(requestedSubdomain)) {
-          ws.send(
-            encodeMessage({
-              type: 'tunnel:error',
-              code: 'SUBDOMAIN_IN_USE',
-              message: `Subdomain "${requestedSubdomain}" is currently active.`,
-            })
-          );
-          ws.close(4009, 'Subdomain already in use');
-          return;
-        }
-
-        const slug = requestedSubdomain || generateSlug(this.tunnelsBySlug as unknown as ReadonlySet<string>);
+        const slug = generateSlug(this.tunnelsBySlug as unknown as ReadonlySet<string>);
         const edgeHostHeader = req.headers.host || 'localhost:3000';
         const edgeHostname = stripPort(edgeHostHeader) || 'localhost';
         const requestedDomain = msg.domain ? sanitizeDomain(msg.domain) : null;
         const configuredDefaultDomain = this.defaultDomain !== 'localhost' ? this.defaultDomain : null;
-        const effectiveCustomDomain = requestedDomain || configuredDefaultDomain;
+        const isIpv4Host = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(edgeHostname);
+        const allowInferredWildcard = process.env.CMNTY_PATH_MODE_ONLY !== 'true' && !isIpv4Host;
+        const inferredWildcardDomain = allowInferredWildcard ? sanitizeDomain(edgeHostname) : null;
+        const effectiveCustomDomain =
+          requestedDomain || configuredDefaultDomain || inferredWildcardDomain;
         const domain = effectiveCustomDomain || edgeHostname;
 
         const isHttpsEdge =
@@ -275,46 +268,85 @@ export class TunnelRegistry {
       case 'http:response_head': {
         const stream = session.httpStreams.get(msg.streamId);
         if (!stream || stream.ended) return;
-        stream.headersSent = true;
-        stream.res.statusCode = msg.statusCode;
-        if (msg.statusMessage) {
-          stream.res.statusMessage = msg.statusMessage;
-        }
+
         const safeHeaders = sanitizeHeadersForProxy(msg.headers, { preserveHost: true });
         if (stream.mode === 'path' && typeof safeHeaders.location === 'string') {
-          const loc = safeHeaders.location;
-          if (loc.startsWith('/') && !loc.startsWith('//') && !loc.startsWith(`/t/${session.slug}/`) && loc !== `/t/${session.slug}`) {
-            safeHeaders.location = `/t/${session.slug}${loc}`;
+          safeHeaders.location = rewriteLocationForPathTunnel(
+            safeHeaders.location,
+            session.slug,
+            stream.edgeHostHeader
+          );
+        }
+
+        const ct = typeof safeHeaders['content-type'] === 'string' ? safeHeaders['content-type'].toLowerCase() : '';
+        const shouldSetSlugCookie =
+          stream.mode === 'path' &&
+          (ct.includes('text/html') || typeof safeHeaders.location === 'string');
+
+        if (shouldSetSlugCookie) {
+          const cmntyCookie = `__cmnty_slug=${session.slug}; Path=/; SameSite=Lax`;
+          const existingCookies = safeHeaders['set-cookie'];
+          if (Array.isArray(existingCookies)) {
+            safeHeaders['set-cookie'] = [...existingCookies, cmntyCookie];
+          } else if (typeof existingCookies === 'string') {
+            safeHeaders['set-cookie'] = [existingCookies, cmntyCookie];
+          } else {
+            safeHeaders['set-cookie'] = cmntyCookie;
           }
         }
-        for (const [k, v] of Object.entries(safeHeaders)) {
-          try {
-            stream.res.setHeader(k, v);
-          } catch {
-            // Ignore invalid header values
-          }
+
+        const shouldBufferHtml =
+          stream.mode === 'path' &&
+          !stream.isHeadMethod &&
+          ct.includes('text/html');
+
+        if (shouldBufferHtml) {
+          stream.pendingStatusCode = msg.statusCode;
+          stream.pendingStatusMessage = msg.statusMessage;
+          stream.pendingHeaders = safeHeaders;
+          stream.isHtmlRewriteMode = true;
+          stream.htmlChunks = [];
+          stream.htmlBytes = 0;
+          stream.contentEncoding =
+            typeof safeHeaders['content-encoding'] === 'string'
+              ? safeHeaders['content-encoding'].split(',')[0].trim().toLowerCase()
+              : '';
+          return;
         }
-        if (stream.mode === 'path') {
-          const ct = typeof safeHeaders['content-type'] === 'string' ? safeHeaders['content-type'] : '';
-          if (ct.includes('text/html')) {
-            const existingCookies = stream.res.getHeader('set-cookie');
-            const cmntyCookie = `__cmnty_slug=${session.slug}; Path=/; SameSite=Lax`;
-            if (Array.isArray(existingCookies)) {
-              stream.res.setHeader('set-cookie', [...existingCookies, cmntyCookie]);
-            } else if (typeof existingCookies === 'string') {
-              stream.res.setHeader('set-cookie', [existingCookies, cmntyCookie]);
-            } else {
-              stream.res.setHeader('set-cookie', cmntyCookie);
-            }
-          }
-        }
-        stream.res.setHeader('x-powered-by-tunnel', 'CmntyTunnel');
+
+        this.writeResponseHead(stream, msg.statusCode, msg.statusMessage, safeHeaders);
         break;
       }
       case 'http:response_body': {
         const stream = session.httpStreams.get(msg.streamId);
         if (!stream || stream.ended) return;
         const buf = Buffer.from(msg.chunkBase64, 'base64');
+
+        if (stream.isHtmlRewriteMode && stream.htmlChunks) {
+          const nextBytes = (stream.htmlBytes || 0) + buf.length;
+          if (nextBytes <= MAX_HTML_REWRITE_BYTES) {
+            stream.htmlChunks.push(buf);
+            stream.htmlBytes = nextBytes;
+            return;
+          }
+          // Exceeded cap: flush headers and accumulated chunks as raw stream
+          stream.isHtmlRewriteMode = false;
+          this.writeResponseHead(
+            stream,
+            stream.pendingStatusCode || 200,
+            stream.pendingStatusMessage,
+            stream.pendingHeaders || {}
+          );
+          if (!stream.res.writableEnded) {
+            for (const c of stream.htmlChunks) {
+              stream.res.write(c);
+            }
+            stream.res.write(buf);
+          }
+          stream.htmlChunks = undefined;
+          return;
+        }
+
         if (!stream.res.writableEnded) {
           stream.res.write(buf);
         }
@@ -326,6 +358,33 @@ export class TunnelRegistry {
         clearTimeout(stream.timeout);
         stream.ended = true;
         session.httpStreams.delete(msg.streamId);
+
+        if (stream.isHtmlRewriteMode && stream.pendingHeaders) {
+          const rawBuf = Buffer.concat(stream.htmlChunks || []);
+          const headers = { ...stream.pendingHeaders };
+          const decoded = this.decodeBodyIfCompressed(rawBuf, stream.contentEncoding || '');
+          let outBuf = rawBuf;
+
+          if (decoded !== null) {
+            const rewritten = rewriteHtmlForPathTunnel(decoded.toString('utf8'), session.slug);
+            outBuf = Buffer.from(rewritten, 'utf8');
+            delete headers['content-encoding'];
+            delete headers['content-length'];
+            headers['content-length'] = String(outBuf.length);
+          }
+
+          this.writeResponseHead(
+            stream,
+            stream.pendingStatusCode || 200,
+            stream.pendingStatusMessage,
+            headers
+          );
+          if (!stream.res.writableEnded) {
+            stream.res.end(outBuf);
+          }
+          return;
+        }
+
         if (!stream.res.writableEnded) {
           stream.res.end();
         }
@@ -415,15 +474,23 @@ export class TunnelRegistry {
       }
     }, this.requestTimeoutMs);
 
+    const method = req.method || 'GET';
+    const hasBody = method !== 'GET' && method !== 'HEAD';
+
     session.httpStreams.set(streamId, {
       res,
       timeout,
       headersSent: false,
       ended: false,
       mode,
+      edgeHostHeader: req.headers.host,
+      isHeadMethod: method === 'HEAD',
     });
 
     const headers = sanitizeHeadersForProxy(req.headers, { preserveHost: true });
+    if (mode === 'path') {
+      headers['accept-encoding'] = 'identity';
+    }
     const remoteIp = req.socket.remoteAddress || '';
     const existingXff = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
     headers['x-forwarded-for'] = existingXff ? `${existingXff}, ${remoteIp}` : remoteIp;
@@ -434,9 +501,6 @@ export class TunnelRegistry {
       headers['x-forwarded-host'] = req.headers.host;
     }
     headers['x-tunnel-slug'] = session.slug;
-
-    const method = req.method || 'GET';
-    const hasBody = method !== 'GET' && method !== 'HEAD';
 
     session.ws.send(
       encodeMessage({
@@ -559,5 +623,47 @@ export class TunnelRegistry {
     });
 
     return true;
+  }
+
+  private writeResponseHead(
+    stream: PendingHttpStream,
+    statusCode: number,
+    statusMessage: string | undefined,
+    headers: HeaderMap
+  ): void {
+    if (stream.headersSent) return;
+    stream.headersSent = true;
+    stream.res.statusCode = statusCode;
+    if (statusMessage) {
+      stream.res.statusMessage = statusMessage;
+    }
+    for (const [k, v] of Object.entries(headers)) {
+      try {
+        stream.res.setHeader(k, v);
+      } catch {
+        // Ignore invalid header values
+      }
+    }
+    stream.res.setHeader('x-powered-by-tunnel', 'CmntyTunnel');
+  }
+
+  private decodeBodyIfCompressed(raw: Buffer, encoding: string): Buffer | null {
+    try {
+      if (!encoding || encoding === 'identity') {
+        return raw;
+      }
+      if (encoding === 'gzip' || encoding === 'x-gzip') {
+        return zlib.gunzipSync(raw);
+      }
+      if (encoding === 'deflate') {
+        return zlib.inflateSync(raw);
+      }
+      if (encoding === 'br') {
+        return zlib.brotliDecompressSync(raw);
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 }

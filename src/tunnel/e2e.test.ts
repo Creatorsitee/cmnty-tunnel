@@ -33,13 +33,19 @@ test('End-to-end QuickTunnel proxies HTTP GET/POST, custom domain Host header, /
   localApp.use(express.json());
   localApp.get('/', (_req, res) => {
     res.setHeader('x-local-origin', 'yes');
-    res.send('<h1>Local Web App</h1>');
+    res.send('<h1>Local Web App</h1><a href="/auth/login">Login</a>');
+  });
+  localApp.get('/auth/login', (_req, res) => {
+    res.send('<form action="/auth/login"><button type="submit">Go</button></form>');
   });
   localApp.get('/assets/app.js', (_req, res) => {
     res.type('application/javascript').send('console.log("tunneled-asset");');
   });
   localApp.get('/redirect-test', (_req, res) => {
     res.redirect('/dashboard');
+  });
+  localApp.get('/redirect-abs', (_req, res) => {
+    res.redirect(`http://127.0.0.1:${localPort}/auth/login`);
   });
   localApp.post('/api/echo', (req, res) => {
     res.status(201).json({
@@ -78,20 +84,20 @@ test('End-to-end QuickTunnel proxies HTTP GET/POST, custom domain Host header, /
   });
   const edgePort = await listenServer(edgeHttp);
 
-  // 3. Connect CmntyTunnelClient
+  // 3. Connect CmntyTunnelClient (always receives a random slug)
   const client = new CmntyTunnelClient({
     localUrl: `http://127.0.0.1:${localPort}`,
     edgeUrl: `ws://127.0.0.1:${edgePort}/_tunnel/connect`,
     domain: 'domainkamu.com',
-    subdomain: 'my-local-site',
     reconnect: false,
   });
 
   try {
     const info = await client.connect();
-    assert.equal(info.slug, 'my-local-site');
+    const slug = info.slug;
+    assert.match(slug, /^[a-z]+-[a-z]+-[a-z]+$/);
     assert.equal(info.domain, 'domainkamu.com');
-    assert.equal(info.url, 'https://my-local-site.domainkamu.com');
+    assert.equal(info.url, `https://${slug}.domainkamu.com`);
 
     // Bare root remains non-tunneled Edge root
     const rootRes = await fetch(`http://127.0.0.1:${edgePort}/`);
@@ -113,7 +119,7 @@ test('End-to-end QuickTunnel proxies HTTP GET/POST, custom domain Host header, /
             path: '/',
             method: 'GET',
             headers: {
-              Host: 'my-local-site.domainkamu.com',
+              Host: `${slug}.domainkamu.com`,
               'X-Forwarded-Proto': 'https',
             },
           },
@@ -134,23 +140,44 @@ test('End-to-end QuickTunnel proxies HTTP GET/POST, custom domain Host header, /
       }
     );
     assert.equal(subGetBody.status, 200);
-    assert.equal(subGetBody.body, '<h1>Local Web App</h1>');
+    assert.equal(subGetBody.body, '<h1>Local Web App</h1><a href="/auth/login">Login</a>');
     assert.equal(subGetBody.header, 'yes');
 
-    // Path fallback routing + Referer root-relative asset + Location redirect rewrite
+    // Path fallback HTML rewriting + Referer root-relative asset + Location & escaped doc redirect
+    const pathHtmlRes = await fetch(`http://127.0.0.1:${edgePort}/t/${slug}/`);
+    const pathHtml = await pathHtmlRes.text();
+    assert.ok(pathHtml.includes(`href="/t/${slug}/auth/login"`));
+    assert.ok(pathHtml.includes('data-cmnty-path-shim="1"'));
+
     const assetRes = await fetch(`http://127.0.0.1:${edgePort}/assets/app.js`, {
-      headers: { Referer: `http://127.0.0.1:${edgePort}/t/my-local-site/` },
+      headers: { Referer: `http://127.0.0.1:${edgePort}/t/${slug}/` },
     });
     assert.equal(assetRes.status, 200);
     assert.equal(await assetRes.text(), 'console.log("tunneled-asset");');
 
-    const redirRes = await fetch(`http://127.0.0.1:${edgePort}/t/my-local-site/redirect-test`, {
+    const redirRes = await fetch(`http://127.0.0.1:${edgePort}/t/${slug}/redirect-test`, {
       redirect: 'manual',
     });
     assert.equal(redirRes.status, 302);
-    assert.equal(redirRes.headers.get('location'), '/t/my-local-site/dashboard');
+    assert.equal(redirRes.headers.get('location'), `/t/${slug}/dashboard`);
 
-    const postRes = await fetch(`http://127.0.0.1:${edgePort}/t/my-local-site/api/echo`, {
+    const absRedirRes = await fetch(`http://127.0.0.1:${edgePort}/t/${slug}/redirect-abs`, {
+      redirect: 'manual',
+    });
+    assert.equal(absRedirRes.status, 302);
+    assert.equal(absRedirRes.headers.get('location'), `/t/${slug}/auth/login`);
+
+    const escapedNavRes = await fetch(`http://127.0.0.1:${edgePort}/auth/login`, {
+      redirect: 'manual',
+      headers: {
+        'Sec-Fetch-Dest': 'document',
+        Referer: `http://127.0.0.1:${edgePort}/t/${slug}/`,
+      },
+    });
+    assert.equal(escapedNavRes.status, 302);
+    assert.equal(escapedNavRes.headers.get('location'), `/t/${slug}/auth/login`);
+
+    const postRes = await fetch(`http://127.0.0.1:${edgePort}/t/${slug}/api/echo`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ hello: 'world' }),
@@ -161,11 +188,11 @@ test('End-to-end QuickTunnel proxies HTTP GET/POST, custom domain Host header, /
       tunnelSlug: string;
     };
     assert.deepEqual(postJson.received, { hello: 'world' });
-    assert.equal(postJson.tunnelSlug, 'my-local-site');
+    assert.equal(postJson.tunnelSlug, slug);
 
     // WebSocket proxying through tunnel
     const wsReply = await new Promise<string>((resolve, reject) => {
-      const visitorWs = new WebSocket(`ws://127.0.0.1:${edgePort}/t/my-local-site/ws-echo`);
+      const visitorWs = new WebSocket(`ws://127.0.0.1:${edgePort}/t/${slug}/ws-echo`);
       visitorWs.on('open', () => visitorWs.send('ping-tunnel'));
       visitorWs.on('message', (data) => {
         visitorWs.close();
@@ -239,7 +266,9 @@ test('Auto-HTTPS SNI server serves TLS via AcmeCertificateManager', async () => 
 });
 
 test('Edge Server serves install.sh, embeds default Edge URL, and auto-assigns random subdomain on owner domain', async () => {
-  const { execFileSync } = await import('node:child_process');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
   const edgeApp = express();
   const registry = new TunnelRegistry({ defaultDomain: 'try.domainku.id' });
   edgeApp.use(createTunnelEdgeMiddleware({ registry, edgeHosts: ['127.0.0.1'] }));
@@ -288,12 +317,237 @@ test('Edge Server serves install.sh, embeds default Edge URL, and auto-assigns r
     const bundleFile = path.join(tmpDir, 'cmntytunnel.cjs');
     fs.writeFileSync(bundleFile, bundleCode, { mode: 0o755 });
 
-    const helpOut = execFileSync(process.execPath, [bundleFile, '--help'], { encoding: 'utf8' });
+    const { stdout: helpOut } = await execFileAsync(process.execPath, [bundleFile, '--help'], {
+      encoding: 'utf8',
+    });
     assert.ok(helpOut.includes('Cmnty Tunnel CLI'));
+    assert.equal(helpOut.includes('Gateway'), false);
+    assert.equal(helpOut.includes('--subdomain'), false);
     assert.equal(helpOut.includes('cmnty edge'), false);
+
+    const { stdout: verOut } = await execFileAsync(process.execPath, [bundleFile, '--version'], {
+      encoding: 'utf8',
+    });
+    assert.ok(verOut.includes('Cmnty Tunnel CLI v'));
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [bundleFile, 'start', '--url', '3200'], {
+        encoding: 'utf8',
+      })
+    );
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [bundleFile, 'tunnel', '--url', '3200', '--subdomain', 'custom'], {
+        encoding: 'utf8',
+      })
+    );
+
+    // Multi-service background daemon mode test via bundled CLI (random slugs only)
+    const svcApp1 = express();
+    svcApp1.get('/', (_req, res) => res.type('text/plain').send('SERVICE_ONE_OK'));
+    const svcApp2 = express();
+    svcApp2.get('/', (_req, res) => res.type('text/plain').send('SERVICE_TWO_OK'));
+    const svcHttp1 = http.createServer(svcApp1);
+    const svcHttp2 = http.createServer(svcApp2);
+    const port1 = await listenServer(svcHttp1);
+    const port2 = await listenServer(svcHttp2);
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qt-home-'));
+    let daemonPid: number | null = null;
+
+    try {
+      const { stdout: tunnelOut } = await execFileAsync(
+        process.execPath,
+        [
+          bundleFile,
+          'tunnel',
+          '--url',
+          `http://127.0.0.1:${port1}`,
+          '--url',
+          `http://127.0.0.1:${port2}`,
+          '--name',
+          'mystack',
+        ],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: fakeHome },
+        }
+      );
+      const lines = tunnelOut
+        .trim()
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      assert.equal(lines.length, 2);
+      assert.match(lines[0], /^https:\/\/[a-z]+-[a-z]+-[a-z]+\.try\.domainku\.id$/);
+      assert.match(lines[1], /^https:\/\/[a-z]+-[a-z]+-[a-z]+\.try\.domainku\.id$/);
+      const slug1 = new URL(lines[0]).hostname.split('.')[0];
+      const slug2 = new URL(lines[1]).hostname.split('.')[0];
+      assert.notEqual(slug1, slug2);
+
+      const { stdout: listOut } = await execFileAsync(process.execPath, [bundleFile, 'list'], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: fakeHome },
+      });
+      assert.ok(listOut.includes('[aktif]'));
+      const pidMatch = /PID\s+(\d+)\s+\(mystack\)/.exec(listOut);
+      assert.ok(pidMatch, 'Expected daemon PID in list output');
+      daemonPid = Number(pidMatch[1]);
+
+      // Verify daemon ignores SIGINT & SIGHUP
+      process.kill(daemonPid, 'SIGINT');
+      process.kill(daemonPid, 'SIGHUP');
+      await new Promise((r) => setTimeout(r, 250));
+
+      const res1 = await fetch(`http://127.0.0.1:${edgePort}/t/${slug1}/`);
+      assert.equal(await res1.text(), 'SERVICE_ONE_OK');
+      const res2 = await fetch(`http://127.0.0.1:${edgePort}/t/${slug2}/`);
+      assert.equal(await res2.text(), 'SERVICE_TWO_OK');
+
+      const { stdout: logsOut } = await execFileAsync(
+        process.execPath,
+        [bundleFile, 'logs', 'mystack', '-n', '20'],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: fakeHome },
+        }
+      );
+      assert.ok(logsOut.includes(`PID ${daemonPid} [mystack]`));
+
+      const { stdout: stopOut } = await execFileAsync(
+        process.execPath,
+        [bundleFile, 'stop', 'mystack'],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: fakeHome },
+        }
+      );
+      assert.ok(stopOut.includes('Tunnel dinonaktifkan'));
+      assert.ok(stopOut.includes(`PID ${daemonPid}`));
+      daemonPid = null;
+
+      await new Promise((r) => setTimeout(r, 250));
+
+      const { stdout: stoppedListOut } = await execFileAsync(process.execPath, [bundleFile, 'list'], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: fakeHome },
+      });
+      assert.ok(stoppedListOut.includes('[nonaktif]'));
+
+      // Reactivate stopped tunnel using `cmnty start`
+      const { stdout: restartOut } = await execFileAsync(
+        process.execPath,
+        [bundleFile, 'start', 'mystack'],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: fakeHome },
+        }
+      );
+      const restartLines = restartOut
+        .trim()
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      assert.equal(restartLines.length, 2);
+      assert.match(restartLines[0], /^https:\/\/[a-z]+-[a-z]+-[a-z]+\.try\.domainku\.id$/);
+      assert.match(restartLines[1], /^https:\/\/[a-z]+-[a-z]+-[a-z]+\.try\.domainku\.id$/);
+      const rSlug1 = new URL(restartLines[0]).hostname.split('.')[0];
+      const rSlug2 = new URL(restartLines[1]).hostname.split('.')[0];
+      assert.notEqual(rSlug1, rSlug2);
+
+      const { stdout: activeAgainOut } = await execFileAsync(process.execPath, [bundleFile, 'list'], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: fakeHome },
+      });
+      const activePidMatch = /PID\s+(\d+)\s+\(mystack\)\s+\[aktif\]/.exec(activeAgainOut);
+      assert.ok(activePidMatch, 'Expected reactivated daemon PID in list output');
+      daemonPid = Number(activePidMatch[1]);
+
+      const rRes1 = await fetch(`http://127.0.0.1:${edgePort}/t/${rSlug1}/`);
+      assert.equal(await rRes1.text(), 'SERVICE_ONE_OK');
+      const rRes2 = await fetch(`http://127.0.0.1:${edgePort}/t/${rSlug2}/`);
+      assert.equal(await rRes2.text(), 'SERVICE_TWO_OK');
+
+      await execFileAsync(process.execPath, [bundleFile, 'stop', 'all'], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: fakeHome },
+      });
+      daemonPid = null;
+      await new Promise((r) => setTimeout(r, 250));
+
+      const { stdout: removeOut } = await execFileAsync(
+        process.execPath,
+        [bundleFile, 'remove', 'all'],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: fakeHome },
+        }
+      );
+      assert.ok(removeOut.includes('Berhasil menghapus 1 riwayat tunnel.'));
+    } finally {
+      if (daemonPid) {
+        try {
+          process.kill(daemonPid, 'SIGKILL');
+        } catch {
+          // Already exited
+        }
+      }
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+      await closeServer(svcHttp1);
+      await closeServer(svcHttp2);
+    }
   } finally {
     await zeroConfigClient.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
     await closeServer(edgeHttp);
   }
 });
+
+test('TunnelRegistry prioritizes wildcard domain inferred from Host header when defaultDomain is unset', async () => {
+  const edgeApp = express();
+  const registry = new TunnelRegistry();
+  edgeApp.use(createTunnelEdgeMiddleware({ registry, edgeHosts: ['cmnty.web.id', '127.0.0.1'] }));
+  const edgeHttp = http.createServer(edgeApp);
+  attachTunnelWebSocketUpgrade(edgeHttp, { registry, edgeHosts: ['cmnty.web.id', '127.0.0.1'] });
+  const edgePort = await listenServer(edgeHttp);
+
+  const localApp = express();
+  localApp.get('/', (_req, res) => res.type('text/plain').send('WILDCARD_INFERRED_OK'));
+  const localHttp = http.createServer(localApp);
+  const localPort = await listenServer(localHttp);
+
+  const wsUrl = `ws://127.0.0.1:${edgePort}/_tunnel/connect`;
+  const clientWs = new WebSocket(wsUrl, {
+    headers: { Host: 'cmnty.web.id', 'X-Forwarded-Proto': 'https' },
+  });
+
+  try {
+    const regMsg = await new Promise<{
+      type: string;
+      slug: string;
+      domain: string;
+      url: string;
+      fallbackUrl: string;
+    }>((resolve, reject) => {
+      clientWs.on('open', () => {
+        clientWs.send(JSON.stringify({ type: 'tunnel:register' }));
+      });
+      clientWs.on('message', (data) => {
+        resolve(JSON.parse(data.toString()));
+      });
+      clientWs.on('error', reject);
+    });
+
+    assert.equal(regMsg.type, 'tunnel:registered');
+    assert.match(regMsg.slug, /^[a-z]+-[a-z]+-[a-z]+$/);
+    assert.equal(regMsg.domain, 'cmnty.web.id');
+    assert.equal(regMsg.url, `https://${regMsg.slug}.cmnty.web.id`);
+    assert.equal(regMsg.fallbackUrl, `https://cmnty.web.id/t/${regMsg.slug}/`);
+  } finally {
+    void localPort;
+    clientWs.close();
+    await closeServer(localHttp);
+    await closeServer(edgeHttp);
+  }
+});
+
+

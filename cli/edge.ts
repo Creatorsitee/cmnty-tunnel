@@ -37,7 +37,7 @@ Options:
   --https               Enable ACME Let's Encrypt TLS on ports 80 and 443
   --email <email>       ACME contact email address
   --cf-token <token>    Cloudflare DNS API token for wildcard DNS-01 certificates
-  --port <port>         HTTP/WS gateway port (default: 3000)
+  --port <port>         HTTP/WS server port (default: 3000)
   --token <secret>      Require client authentication token
   --staging             Use Let's Encrypt staging directory
 `);

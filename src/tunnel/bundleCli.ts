@@ -123,6 +123,9 @@ echo "Cmnty Tunnel CLI installed at: $TARGET_BIN_CMNTY"
 echo ""
 echo "Usage:"
 echo "  cmnty tunnel --url http://localhost:8080"
+echo "  cmnty stop <id|pid|nama|all>"
+echo "  cmnty start <id|pid|nama|all>"
+echo "  cmnty list | cmnty logs [id|pid|nama]"
 echo ""
 `;
 }
