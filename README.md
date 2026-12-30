@@ -1,6 +1,6 @@
 # Cmnty Tunnel
 
-**Cmnty Tunnel** adalah sistem tunnel mandiri (*self-hosted*) untuk mengekspos aplikasi web lokal (HTTP, HTTPS lokal, API, aset statis, hingga WebSocket) ke URL HTTPS publik secara real-time melalui satu koneksi keluar (*outbound WebSocket*). Seluruh tunnel otomatis memperoleh nama slug acak yang unik.
+**Cmnty Tunnel** adalah sistem tunnel mandiri (*self-hosted*) untuk mengekspos aplikasi web lokal (HTTP, HTTPS lokal, API, aset statis, hingga WebSocket) ke URL HTTPS publik secara real-time melalui satu koneksi keluar (*outbound WebSocket*). Secara bawaan, setiap tunnel memprioritaskan penerbitan subdomain wildcard otomatis (contoh: `https://amber-crest-meadow.cmnty.web.id`).
 
 Seluruh perintah pada panduan ini menggunakan *path absolut* (`/opt/cmnty-tunnel`) dan blok `cat <<'EOF'` sehingga dapat langsung dijalankan dari direktori mana saja tanpa perlu berpindah direktori (`cd`) atau membuka editor teks manual.
 
@@ -11,7 +11,7 @@ Seluruh perintah pada panduan ini menggunakan *path absolut* (`/opt/cmnty-tunnel
 1. [Arsitektur & Isolasi Kode](#1-arsitektur--isolasi-kode)
 2. [Persiapan & Upload File Project ke VPS](#2-persiapan--upload-file-project-ke-vps)
 3. [Instalasi Runtime & Build di VPS](#3-instalasi-runtime--build-di-vps)
-4. [Pengaturan DNS & Cloudflare DNS API Token](#4-pengaturan-dns--cloudflare-dns-api-token)
+4. [Pengaturan DNS](#4-pengaturan-dns)
 5. [Pembuatan File `.env` dengan `cat`](#5-pembuatan-file-env-dengan-cat)
 6. [4 Skenario Hosting di VPS](#6-4-skenario-hosting-di-vps)
    - [Skenario A — Panel Domain Web KmerHosting / Reverse Proxy Tanpa Wildcard (Mode Path `/t/<slug>/`)](#skenario-a--panel-domain-web-kmerhosting--reverse-proxy-tanpa-wildcard-mode-path-tslug)
@@ -30,7 +30,7 @@ Seluruh perintah pada panduan ini menggunakan *path absolut* (`/opt/cmnty-tunnel
 | Komponen | Lokasi File | Aksesibilitas | Fungsi |
 | :--- | :--- | :--- | :--- |
 | **Web Server & Tunnel Edge** | `server.ts`, `src/tunnel/edgeServer.ts`, `src/tunnel/registry.ts` | **Privat Server** | Menangani koneksi agent CLI (`/_tunnel/connect`), proxy HTTP/WS, dan menyajikan halaman root statis. |
-| **Auto-TLS / ACME v2** | `src/tunnel/acme.ts`, `src/tunnel/asn1.ts` | **Privat Server** | Penerbitan & pembaruan sertifikat SSL Let's Encrypt (HTTP-01 & DNS-01 wildcard), cache tersimpan di `.tunnel-certs/`. |
+| **Auto-TLS / ACME v2** | `src/tunnel/acme.ts`, `src/tunnel/asn1.ts` | **Privat Server** | Penerbitan & pembaruan sertifikat SSL Let's Encrypt (HTTP-01), cache tersimpan di `.tunnel-certs/`. |
 | **Edge Standalone CLI** | `cli/edge.ts`, `src/tunnel/standaloneEdge.ts` | **Privat Admin** | Menjalankan server tunnel saja (tanpa frontend HTML) melalui `npm --prefix /opt/cmnty-tunnel run edge`. |
 | **Client CLI** | `cli/cmntytunnel.ts`, `src/tunnel/client.ts`, `src/tunnel/protocol.ts` | **Publik (Terbundel)** | Dikeluarkan ke pengguna sebagai `dist/cmntytunnel.cjs` melalui `/_tunnel/cmntytunnel.cjs`. |
 | **Halaman Root Statis** | `src/App.tsx`, `index.html` | **Publik (Statis)** | Menampilkan dokumentasi instalasi dan daftar perintah CLI `cmnty`. |
@@ -93,7 +93,7 @@ npm --prefix /opt/cmnty-tunnel run build
 
 Hasil build akan berada di `/opt/cmnty-tunnel/dist/`:
 - `/opt/cmnty-tunnel/dist/index.html` & `assets/*` (halaman root statis)
-- `/opt/cmnty-tunnel/dist/cmntytunnel.cjs` (bundel CLI klien ter-minify berukuran ~60 KB)
+- `/opt/cmnty-tunnel/dist/cmntytunnel.cjs` (bundel CLI klien ter-minify berukuran ~72 KB)
 
 ---
 
@@ -123,7 +123,7 @@ Masuk ke **Cloudflare Dashboard -> pilih domain -> DNS -> Records**:
 
 ## 5. Pembuatan File `.env` dengan `cat`
 
-Untuk **Panel Domain Web KmerHosting** (`cmnty.web.id` -> port `3000`, mode URL `https://cmnty.web.id/t/<slug>/`), jalankan blok `cat` berikut (tanpa `CMNTY_TUNNEL_DOMAIN` agar browser tidak memicu `ERR_SSL_UNRECOGNIZED_NAME_ALERT` pada subdomain acak):
+Secara bawaan, server memprioritaskan penerbitan subdomain wildcard otomatis (contoh: `https://amber-crest-meadow.cmnty.web.id`) berdasarkan domain *Host* permintaan. Jalankan blok berikut untuk konfigurasi wildcard standar:
 
 ```bash
 cat <<'EOF' | sudo tee /opt/cmnty-tunnel/.env >/dev/null
@@ -136,12 +136,18 @@ PORT=3000
 # Matikan Auto-HTTPS Node.js bila HTTPS dikelola panel KmerHosting, Nginx, atau cloudflared
 AUTO_HTTPS=false
 
+# Domain root untuk wildcard *.cmnty.web.id (contoh: amber-crest-meadow.cmnty.web.id)
+CMNTY_TUNNEL_DOMAIN=cmnty.web.id
+
+# Aktifkan HANYA jika reverse proxy belum mendukung SSL wildcard *.cmnty.web.id
+# (memaksa URL menggunakan format https://cmnty.web.id/t/<slug>/)
+# CMNTY_PATH_MODE_ONLY=true
+
 # Aktifkan hanya jika ingin mewajibkan --token <secret> pada CLI
 # dan membuka daftar tunnel aktif di GET /_tunnel/status
 # CMNTY_TUNNEL_AUTH_TOKEN=ganti_dengan_string_acak_minimal_32_karakter
 
-# Aktifkan konfigurasi berikut hanya jika menggunakan wildcard *.cmnty.web.id (Skenario B / C / D):
-# CMNTY_TUNNEL_DOMAIN=cmnty.web.id
+# Aktifkan konfigurasi berikut hanya jika Auto-HTTPS Node.js dijalankan langsung di :80/:443 (Skenario B):
 # AUTO_HTTPS=true
 # ACME_HTTP_PORT=80
 # HTTPS_PORT=443
@@ -159,7 +165,7 @@ sudo chmod 600 /opt/cmnty-tunnel/.env
 
 Gunakan skenario ini pada VPS LXC/NAT seperti **KmerHosting** yang menyediakan fitur **Domain web** (IPv4 bersama dengan HTTPS terkelola per domain, tidak meneruskan wildcard `*.cmnty.web.id`):
 
-1. Pastikan `.env` di `/opt/cmnty-tunnel/.env` hanya berisi `NODE_ENV=production`, `PORT=3000`, dan `AUTO_HTTPS=false` (tanpa `CMNTY_TUNNEL_DOMAIN`).
+1. Pada `/opt/cmnty-tunnel/.env`, hapus atau komentari `CMNTY_TUNNEL_DOMAIN` lalu aktifkan `CMNTY_PATH_MODE_ONLY=true` (bersama `NODE_ENV=production`, `PORT=3000`, dan `AUTO_HTTPS=false`).
 2. Di **Cloudflare DNS (`cmnty.web.id`)**, pastikan terdapat record `A @ -> 173.212.255.34` berstatus **DNS only** (awan abu-abu), dan tidak ada record `A`/`AAAA` lain untuk `@`.
 3. Di panel **Domain web** KmerHosting:
    - Masukkan domain **`cmnty.web.id`** -> klik **Periksa DNS**.
@@ -352,6 +358,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/cmnty-tunnel
+EnvironmentFile=-/opt/cmnty-tunnel/.env
 ExecStart=/usr/bin/node /opt/cmnty-tunnel/server.ts
 Restart=always
 RestartSec=3
@@ -408,7 +415,7 @@ sudo journalctl -u cmntytunnel -f
 
 ## 9. Panduan Penggunaan CLI (Untuk Pengguna / Client)
 
-Perintah CLI berikut dijalankan **di terminal komputer atau server client** yang memiliki layanan lokal untuk diekspos (tidak perlu dipasang di VPS Edge Server, kecuali untuk pengujian lokal). Setiap tunnel otomatis memperoleh nama slug acak yang unik.
+Perintah CLI berikut dijalankan **di terminal komputer atau server client** yang memiliki layanan lokal untuk diekspos (tidak perlu dipasang di VPS Edge Server, kecuali untuk pengujian lokal). Secara bawaan, setiap tunnel otomatis memperoleh alamat subdomain wildcard (contoh: `https://amber-crest-meadow.cmnty.web.id`).
 
 ### Instalasi CLI
 ```bash
@@ -473,7 +480,7 @@ rm -rf ~/.local/bin/cmnty ~/.local/bin/cmntytunnel ~/.local/lib/cmntytunnel ~/.l
 
 | Masalah | Penyebab Umum | Solusi |
 | :--- | :--- | :--- |
-| `ERR_SSL_UNRECOGNIZED_NAME_ALERT` pada `https://<slug>.cmnty.web.id` | `CMNTY_TUNNEL_DOMAIN` aktif, tetapi reverse proxy (mis. panel Domain web KmerHosting) hanya menyediakan SSL untuk `cmnty.web.id` tanpa wildcard `*` | Hapus `CMNTY_TUNNEL_DOMAIN` dari `.env` agar menggunakan URL `https://cmnty.web.id/t/<slug>/` (Skenario A), atau gunakan `cloudflared` (Skenario D) untuk wildcard subdomain. |
+| `ERR_SSL_UNRECOGNIZED_NAME_ALERT` pada `https://<slug>.cmnty.web.id` | Reverse proxy (mis. panel Domain web KmerHosting) hanya menyediakan SSL untuk `cmnty.web.id` tanpa wildcard `*` | Hapus `CMNTY_TUNNEL_DOMAIN` dan tambahkan `CMNTY_PATH_MODE_ONLY=true` pada `.env` agar menggunakan URL `https://cmnty.web.id/t/<slug>/` (Skenario A), atau gunakan `cloudflared` (Skenario D) untuk wildcard subdomain. |
 | `cmnty: command not found` di VPS server | CLI dipasang di komputer client, bukan di VPS Edge Server | Jalankan `cmnty tunnel` pada komputer client, atau jalankan skrip `install.sh` terlebih dahulu apabila pengujian dilakukan dari VPS yang sama. |
 | `SyntaxError` atau tipe TypeScript gagal saat `npm start` | Versi Node.js di VPS `< v22.18` | Perbarui Node.js ke versi `22 LTS` terbaru, atau ubah `ExecStart` systemd menjadi `/usr/bin/npx --prefix /opt/cmnty-tunnel tsx /opt/cmnty-tunnel/server.ts`. |
 | `EACCES: permission denied 0.0.0.0:80` / `:443` | Proses non-root tidak memiliki kapabilitas port rendah | Jalankan `sudo setcap 'cap_net_bind_service=+ep' "$(command -v node)"` atau pastikan `AmbientCapabilities=CAP_NET_BIND_SERVICE` tercantum pada unit systemd. |
