@@ -43,18 +43,17 @@ Seluruh perintah pada panduan ini menggunakan *path absolut* (`/opt/cmnty-tunnel
 Siapkan VPS Linux (Ubuntu 22.04 / 24.04 atau Debian 12 disarankan) dengan akses SSH. Pilih salah satu cara memindahkan file project ke `/opt/cmnty-tunnel`:
 
 ### Cara A — Melalui Git / GitHub (Direkomendasikan)
-1. Sinkronkan atau push project ini ke repository GitHub Anda.
-2. Di terminal SSH VPS, jalankan:
-   ```bash
-   sudo apt update && sudo apt install -y git curl
-   sudo mkdir -p /opt/cmnty-tunnel
-   sudo chown -R "$USER":"$USER" /opt/cmnty-tunnel
-   git clone https://github.com/<username>/<repo-anda>.git /opt/cmnty-tunnel
-   ```
-   Perintah update di kemudian hari (tanpa `cd`):
-   ```bash
-   git -C /opt/cmnty-tunnel pull && npm --prefix /opt/cmnty-tunnel ci && npm --prefix /opt/cmnty-tunnel run build && sudo systemctl restart cmntytunnel
-   ```
+Di terminal SSH VPS, jalankan (tanpa `cd`):
+```bash
+sudo apt update && sudo apt install -y git curl
+sudo mkdir -p /opt/cmnty-tunnel
+sudo chown -R "$USER":"$USER" /opt/cmnty-tunnel
+git clone https://github.com/Creatorsitee/cmnty-tunnel.git /opt/cmnty-tunnel
+```
+Perintah update di kemudian hari (tanpa `cd`):
+```bash
+git -C /opt/cmnty-tunnel pull && npm --prefix /opt/cmnty-tunnel ci && npm --prefix /opt/cmnty-tunnel run build && sudo systemctl restart cmntytunnel
+```
 
 ### Cara B — Upload File ZIP via `scp` / SFTP
 1. Unduh arsip `.zip` project ke komputer lokal Anda.
