@@ -7,13 +7,6 @@ export default function App() {
     typeof window !== 'undefined' && window.location?.hostname
       ? window.location.hostname
       : 'localhost';
-  const isCustomEdge =
-    hostname !== 'localhost' &&
-    hostname !== '127.0.0.1' &&
-    !hostname.endsWith('.run.app');
-  const sampleTunnelUrl = isCustomEdge
-    ? `https://amber-river-pulse.${hostname}`
-    : `${origin}/t/amber-river-pulse/`;
 
   return (
     <main className="min-h-screen bg-slate-50 text-slate-900">
@@ -32,7 +25,7 @@ export default function App() {
           </p>
         </header>
 
-        <section className="mt-8 space-y-7">
+        <section className="mt-8">
           <div>
             <h2 className="text-lg font-semibold text-slate-950">
               Instalasi dan Penggunaan
@@ -46,50 +39,6 @@ export default function App() {
             <pre className="mt-3 whitespace-pre-wrap break-all rounded-lg border border-slate-200 bg-slate-950 p-4 text-xs leading-6 text-slate-100">
               <code>{`curl -fsSL ${origin}/_tunnel/install.sh | bash\ncmnty tunnel --url http://localhost:8080`}</code>
             </pre>
-            <p className="mt-2 text-xs leading-relaxed text-slate-500">
-              CLI akan menyediakan URL HTTPS publik secara otomatis, misalnya{' '}
-              <code className="break-all text-slate-800">{sampleTunnelUrl}</code>.
-            </p>
-          </div>
-
-          <div className="border-t border-slate-200 pt-8">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
-              Endpoint Gateway
-            </h2>
-            <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
-              <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-                <dt className="font-mono text-xs font-medium text-slate-900">
-                  WS /_tunnel/connect
-                </dt>
-                <dd className="mt-1 text-xs text-slate-600">
-                  Endpoint registrasi dan multiplexing HTTP/WebSocket untuk koneksi CLI.
-                </dd>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-                <dt className="font-mono text-xs font-medium text-slate-900">
-                  GET /_tunnel/install.sh
-                </dt>
-                <dd className="mt-1 text-xs text-slate-600">
-                  Skrip instalasi Linux untuk memasang perintah cmnty secara mandiri.
-                </dd>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-                <dt className="font-mono text-xs font-medium text-slate-900">
-                  ANY /t/:slug/*
-                </dt>
-                <dd className="mt-1 text-xs text-slate-600">
-                  Penerusan trafik tunnel termasuk aset statis, API, redirect, dan WebSocket.
-                </dd>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-                <dt className="font-mono text-xs font-medium text-slate-900">
-                  GET /_tunnel/health
-                </dt>
-                <dd className="mt-1 text-xs text-slate-600">
-                  Pemeriksaan kesiapan layanan gateway dan jumlah tunnel aktif.
-                </dd>
-              </div>
-            </dl>
           </div>
         </section>
       </div>
