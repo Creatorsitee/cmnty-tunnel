@@ -18,7 +18,6 @@ const EDGE_ONLY = process.argv.includes('--edge');
 const TUNNEL_DOMAIN = process.env.CMNTY_TUNNEL_DOMAIN || process.env.TUNNEL_DOMAIN || '';
 const ACME_EMAIL = process.env.ACME_EMAIL || '';
 const ACME_STAGING = process.env.ACME_STAGING === 'true';
-const CLOUDFLARE_DNS_TOKEN = process.env.CLOUDFLARE_DNS_TOKEN || '';
 const TUNNEL_AUTH_TOKEN = process.env.CMNTY_TUNNEL_AUTH_TOKEN || process.env.TUNNEL_AUTH_TOKEN || '';
 
 async function startServer() {
@@ -30,7 +29,6 @@ async function startServer() {
     certDir,
     email: ACME_EMAIL || undefined,
     staging: ACME_STAGING,
-    cloudflareDnsToken: CLOUDFLARE_DNS_TOKEN || undefined,
     allowSelfSignedFallback: true,
   });
 
@@ -115,7 +113,7 @@ async function startServer() {
 
     if (TUNNEL_DOMAIN) {
       void acmeManager
-        .ensureCertificate(TUNNEL_DOMAIN, Boolean(CLOUDFLARE_DNS_TOKEN))
+        .ensureCertificate(TUNNEL_DOMAIN, false)
         .then(() => console.log(`[Cmnty Tunnel TLS] Certificate ready for ${TUNNEL_DOMAIN}`))
         .catch((err) => console.error('[Cmnty Tunnel TLS] Cert setup warning:', err));
     }

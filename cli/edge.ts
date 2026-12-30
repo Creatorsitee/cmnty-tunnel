@@ -30,13 +30,12 @@ async function main() {
 Cmnty Tunnel Edge Server (Admin Only)
 
 Usage:
-  npm run edge -- --domain <domain> [--https] [--email <email>] [--cf-token <token>]
+  npm run edge -- --domain <domain> [--https] [--email <email>]
 
 Options:
   --domain <domain>     Root domain for automatic *.domain random subdomains
-  --https               Enable ACME Let's Encrypt TLS on ports 80 and 443
+  --https               Enable ACME Let's Encrypt HTTP-01 TLS on ports 80 and 443
   --email <email>       ACME contact email address
-  --cf-token <token>    Cloudflare DNS API token for wildcard DNS-01 certificates
   --port <port>         HTTP/WS server port (default: 3000)
   --token <secret>      Require client authentication token
   --staging             Use Let's Encrypt staging directory
@@ -49,7 +48,6 @@ Options:
     autoHttps: Boolean(flags.https) || process.env.AUTO_HTTPS === 'true',
     domain: typeof flags.domain === 'string' ? flags.domain : undefined,
     email: typeof flags.email === 'string' ? flags.email : undefined,
-    cloudflareDnsToken: typeof flags['cf-token'] === 'string' ? flags['cf-token'] : undefined,
     staging: Boolean(flags.staging),
     authToken: typeof flags.token === 'string' ? flags.token : undefined,
   });

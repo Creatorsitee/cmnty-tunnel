@@ -97,11 +97,11 @@ Hasil build akan berada di `/opt/cmnty-tunnel/dist/`:
 
 ---
 
-## 4. Pengaturan DNS & Cloudflare DNS API Token
+## 4. Pengaturan DNS
 
-Bagian ini diperlukan apabila Anda ingin menerbitkan URL subdomain acak otomatis (`https://<slug>.cmnty.web.id` atau `https://<slug>.tunnel.cmnty.web.id`). Apabila tidak menggunakan domain kustom, server tunnel tetap beroperasi dalam mode path (`https://<host>/t/<slug>/`).
+Bagian ini diperlukan apabila Anda ingin menerbitkan URL subdomain wildcard otomatis (`https://amber-crest-meadow.cmnty.web.id` atau `https://<slug>.tunnel.cmnty.web.id`).
 
-### A. Pengaturan Record DNS di Cloudflare
+### Pengaturan Record DNS di Cloudflare
 
 Masuk ke **Cloudflare Dashboard -> pilih domain -> DNS -> Records**:
 
@@ -118,21 +118,6 @@ Masuk ke **Cloudflare Dashboard -> pilih domain -> DNS -> Records**:
 | `CNAME` | `*.tunnel` | `tunnel.cmnty.web.id` | **DNS only** (awan abu-abu) |
 
 > **Penting:** Untuk **Panel Domain Web KmerHosting** (Skenario A), **Auto-HTTPS langsung di Node.js** (Skenario B), atau **Nginx + Certbot** (Skenario C), status proxy wajib **DNS only** agar validasi domain/port berjalan normal. Untuk **VPS tanpa IP Publik / wildcard tanpa panel** (Skenario D via `cloudflared`), record DNS dikelola oleh Cloudflare Tunnel (**Proxied**).
-
-### B. Cara Membuat `CLOUDFLARE_DNS_TOKEN`
-
-Let's Encrypt mewajibkan validasi **DNS-01** (membuat TXT record `_acme-challenge` secara otomatis) untuk menerbitkan sertifikat wildcard (`*.cmnty.web.id`):
-
-1. Login ke [Cloudflare Dashboard](https://dash.cloudflare.com/).
-2. Klik ikon profil di pojok kanan atas -> **My Profile**.
-3. Pilih tab **API Tokens** -> klik **Create Token**.
-4. Cari template **Edit zone DNS** -> klik **Use template**.
-5. Pastikan pengaturan sebagai berikut:
-   - **Token name**: `cmnty-tunnel-acme`
-   - **Permissions**: `Zone` | `DNS` | `Edit`
-   - **Zone Resources**: `Include` | `Specific zone` | pilih domain Anda (`cmnty.web.id`)
-6. Klik **Continue to summary** -> **Create Token**.
-7. Salin token yang tampil (hanya ditampilkan satu kali) untuk diisikan pada `CLOUDFLARE_DNS_TOKEN`.
 
 ---
 
@@ -161,7 +146,6 @@ AUTO_HTTPS=false
 # ACME_HTTP_PORT=80
 # HTTPS_PORT=443
 # ACME_EMAIL=admin@cmnty.web.id
-# CLOUDFLARE_DNS_TOKEN=isi_token_dns_cloudflare_anda
 # ACME_STAGING=false
 EOF
 sudo chmod 600 /opt/cmnty-tunnel/.env
@@ -192,7 +176,7 @@ Gunakan skenario ini pada VPS LXC/NAT seperti **KmerHosting** yang menyediakan f
 
 Gunakan skenario ini apabila VPS memiliki IP publik **dedicated** (trafik port `80` & `443` langsung masuk ke VM Anda, bukan Nginx milik host):
 
-1. Set `AUTO_HTTPS=true`, `CMNTY_TUNNEL_DOMAIN=cmnty.web.id`, `ACME_EMAIL=admin@cmnty.web.id`, dan `CLOUDFLARE_DNS_TOKEN` asli pada `/opt/cmnty-tunnel/.env`.
+1. Set `AUTO_HTTPS=true`, `CMNTY_TUNNEL_DOMAIN=cmnty.web.id`, dan `ACME_EMAIL=admin@cmnty.web.id` pada `/opt/cmnty-tunnel/.env`.
 2. Izinkan binary `node` membuka port `< 1024` tanpa harus berjalan sebagai user `root` dan buka firewall:
    ```bash
    sudo setcap 'cap_net_bind_service=+ep' "$(command -v node)"
@@ -211,8 +195,7 @@ Gunakan skenario ini apabila VPS memiliki IP publik **dedicated** (trafik port `
      npm --prefix /opt/cmnty-tunnel run edge -- \
        --domain cmnty.web.id \
        --https \
-       --email admin@cmnty.web.id \
-       --cf-token "<CLOUDFLARE_DNS_TOKEN>"
+       --email admin@cmnty.web.id
      ```
      Opsi tambahan `edge`: `--port <port>`, `--token <secret>`, `--staging`.
 
@@ -494,7 +477,6 @@ rm -rf ~/.local/bin/cmnty ~/.local/bin/cmntytunnel ~/.local/lib/cmntytunnel ~/.l
 | `cmnty: command not found` di VPS server | CLI dipasang di komputer client, bukan di VPS Edge Server | Jalankan `cmnty tunnel` pada komputer client, atau jalankan skrip `install.sh` terlebih dahulu apabila pengujian dilakukan dari VPS yang sama. |
 | `SyntaxError` atau tipe TypeScript gagal saat `npm start` | Versi Node.js di VPS `< v22.18` | Perbarui Node.js ke versi `22 LTS` terbaru, atau ubah `ExecStart` systemd menjadi `/usr/bin/npx --prefix /opt/cmnty-tunnel tsx /opt/cmnty-tunnel/server.ts`. |
 | `EACCES: permission denied 0.0.0.0:80` / `:443` | Proses non-root tidak memiliki kapabilitas port rendah | Jalankan `sudo setcap 'cap_net_bind_service=+ep' "$(command -v node)"` atau pastikan `AmbientCapabilities=CAP_NET_BIND_SERVICE` tercantum pada unit systemd. |
-| Gagal terbit sertifikat `*.cmnty.web.id` | Izin `CLOUDFLARE_DNS_TOKEN` tidak sesuai atau proxy Cloudflare aktif | Pastikan token memiliki izin `Zone:DNS:Edit` untuk domain target, dan atur `ACME_STAGING=true` saat pengujian untuk menghindari batas laju Let's Encrypt. |
 | `cmnty tunnel` gagal terhubung ke WebSocket | Reverse proxy tidak meneruskan header `Upgrade`/`Connection` | Pastikan direktif `proxy_set_header Upgrade` dan `Connection "upgrade"` terpasang pada Nginx, atau aktifkan *WebSockets* pada dashboard Cloudflare. |
 | `Too Many Redirects` di mode `cloudflared` | Pengaturan SSL Cloudflare bertentangan dengan `AUTO_HTTPS` | Pastikan `AUTO_HTTPS=false` pada `.env` saat menggunakan `cloudflared` atau Nginx, serta atur mode SSL/TLS Cloudflare ke **Full**. |
 

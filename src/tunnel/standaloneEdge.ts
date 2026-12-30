@@ -15,7 +15,6 @@ export interface StandaloneEdgeOptions {
   domain?: string;
   email?: string;
   staging?: boolean;
-  cloudflareDnsToken?: string;
   authToken?: string;
   certDir?: string;
 }
@@ -26,7 +25,6 @@ export async function startStandaloneEdgeServer(options: StandaloneEdgeOptions =
   const tunnelDomain = options.domain ?? process.env.CMNTY_TUNNEL_DOMAIN ?? process.env.TUNNEL_DOMAIN ?? '';
   const acmeEmail = options.email ?? process.env.ACME_EMAIL ?? '';
   const acmeStaging = options.staging ?? process.env.ACME_STAGING === 'true';
-  const cloudflareDnsToken = options.cloudflareDnsToken ?? process.env.CLOUDFLARE_DNS_TOKEN ?? '';
   const authToken = options.authToken ?? process.env.CMNTY_TUNNEL_AUTH_TOKEN ?? process.env.TUNNEL_AUTH_TOKEN ?? '';
   const certDir = options.certDir ?? path.resolve(process.cwd(), '.tunnel-certs');
   const startedAt = Date.now();
@@ -35,7 +33,6 @@ export async function startStandaloneEdgeServer(options: StandaloneEdgeOptions =
     certDir,
     email: acmeEmail || undefined,
     staging: acmeStaging,
-    cloudflareDnsToken: cloudflareDnsToken || undefined,
     allowSelfSignedFallback: true,
   });
 
@@ -94,7 +91,7 @@ export async function startStandaloneEdgeServer(options: StandaloneEdgeOptions =
 
     if (tunnelDomain) {
       void acmeManager
-        .ensureCertificate(tunnelDomain, Boolean(cloudflareDnsToken))
+        .ensureCertificate(tunnelDomain, false)
         .then(() => console.log(`[Cmnty Tunnel TLS] Certificate ready for ${tunnelDomain}`))
         .catch((err) => console.error('[Cmnty Tunnel TLS] Cert setup warning:', err));
     }

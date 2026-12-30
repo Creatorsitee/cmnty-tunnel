@@ -11,7 +11,6 @@ export interface AcmeManagerOptions {
   certDir: string;
   email?: string;
   staging?: boolean;
-  cloudflareDnsToken?: string;
   allowSelfSignedFallback?: boolean;
 }
 
@@ -37,7 +36,6 @@ export class AcmeCertificateManager {
   private readonly certDir: string;
   private readonly email: string;
   private readonly directoryUrl: string;
-  private readonly cloudflareDnsToken?: string;
   private readonly allowSelfSignedFallback: boolean;
   private readonly httpChallenges = new Map<string, string>();
   private readonly contexts = new Map<string, tls.SecureContext>();
@@ -50,7 +48,6 @@ export class AcmeCertificateManager {
     this.certDir = options.certDir;
     this.email = options.email || 'admin@localhost';
     this.directoryUrl = options.staging ? LETS_ENCRYPT_STAGING : LETS_ENCRYPT_PROD;
-    this.cloudflareDnsToken = options.cloudflareDnsToken;
     this.allowSelfSignedFallback = options.allowSelfSignedFallback ?? true;
     fs.mkdirSync(this.certDir, { recursive: true });
   }
@@ -294,22 +291,9 @@ export class AcmeCertificateManager {
 
       if (authz.status === 'valid') continue;
 
-      const dnsChallenge = authz.challenges.find((c) => c.type === 'dns-01');
       const httpChallenge = authz.challenges.find((c) => c.type === 'http-01');
 
-      if (this.cloudflareDnsToken && dnsChallenge) {
-        const keyAuth = `${dnsChallenge.token}.${thumbprint}`;
-        const txtValue = base64Url(crypto.createHash('sha256').update(keyAuth).digest());
-        const recordName = `_acme-challenge.${authz.identifier.value.replace(/^\*\./, '')}`;
-        const cleanup = await this.createCloudflareTxtRecord(recordName, txtValue);
-        try {
-          await new Promise((r) => setTimeout(r, 4000));
-          await this.signedPost(dnsChallenge.url, {});
-          await this.pollAuthorization(authzUrl);
-        } finally {
-          await cleanup();
-        }
-      } else if (httpChallenge) {
+      if (httpChallenge) {
         const keyAuth = `${httpChallenge.token}.${thumbprint}`;
         this.setHttp01Challenge(httpChallenge.token, keyAuth);
         try {
@@ -367,47 +351,5 @@ export class AcmeCertificateManager {
       }
     }
     throw new Error('ACME authorization timed out');
-  }
-
-  private async createCloudflareTxtRecord(fqdn: string, txtValue: string): Promise<() => Promise<void>> {
-    if (!this.cloudflareDnsToken) {
-      throw new Error('CLOUDFLARE_DNS_TOKEN is not configured.');
-    }
-    const parts = fqdn.split('.');
-    const rootDomain = parts.slice(-2).join('.');
-    const zoneRes = await fetch(`https://api.cloudflare.com/client/v4/zones?name=${encodeURIComponent(rootDomain)}`, {
-      headers: { Authorization: `Bearer ${this.cloudflareDnsToken}` },
-    });
-    const zoneJson = (await zoneRes.json()) as { result?: Array<{ id: string }> };
-    const zoneId = zoneJson.result?.[0]?.id;
-    if (!zoneId) {
-      throw new Error(`Cloudflare zone not found for ${rootDomain}`);
-    }
-
-    const createRes = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.cloudflareDnsToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        type: 'TXT',
-        name: fqdn,
-        content: txtValue,
-        ttl: 60,
-      }),
-    });
-    const createJson = (await createRes.json()) as { success: boolean; result?: { id: string } };
-    if (!createJson.success || !createJson.result?.id) {
-      throw new Error(`Failed to create Cloudflare DNS TXT record for ${fqdn}`);
-    }
-    const recordId = createJson.result.id;
-
-    return async () => {
-      await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records/${recordId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${this.cloudflareDnsToken}` },
-      }).catch(() => undefined);
-    };
   }
 }
