@@ -1,0 +1,6 @@
+{
+  "name": "QuickTunnel",
+  "description": "Self-hosted Cloudflare-style Quick Tunnel and automatic HTTPS gateway for exposing local web servers on custom domains.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
